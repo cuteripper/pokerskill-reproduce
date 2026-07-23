@@ -9,10 +9,12 @@ setup(
     author_email="",
     packages=find_packages(),
     install_requires=[
-        "anthropic>=0.20.0",
         "openai>=1.0.0",
         "pypdf>=6.0.0",
     ],
+    extras_require={
+        "dev": ["pytest"],
+    },
     entry_points={
         "console_scripts": [
             "pokerskill=pokerskill.cli:main",
