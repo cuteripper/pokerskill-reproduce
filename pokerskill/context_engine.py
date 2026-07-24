@@ -102,6 +102,7 @@ class Context:
     recommended_actions: List[str] = field(default_factory=list)
     viable_note: str = ""
     hand_class_note: str = ""
+    budget_info: Optional[dict] = None
 
     def brief(self) -> str:
         txt = (

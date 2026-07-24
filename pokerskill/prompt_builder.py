@@ -7,7 +7,7 @@ from .skills import retrieve_skills
 
 def build_prompts(ctx, req: dict) -> Tuple[str, str]:
     legal = req["legal_actions"]
-    fragments = retrieve_skills(ctx, legal)
+    fragments = retrieve_skills(ctx, legal, req=req)
     system = "\n\n".join(f"[{label}]\n{text}" for label, text in fragments)
 
     user_lines = [
@@ -28,6 +28,16 @@ def build_prompts(ctx, req: dict) -> Tuple[str, str]:
         user_lines.append(f"Sizing/strategy note: {ctx.viable_note}")
     if ctx.hand_class_note:
         user_lines.append(f"Detailed hand class: {ctx.hand_class_note}")
+    if ctx.budget_info is not None:
+        rem = ctx.budget_info.get("remaining_budget", {})
+        viable = ctx.budget_info.get("viable_actions", {})
+        user_lines.append(
+            f"Budget: attack {rem.get('attack', 0)}%, defense {rem.get('defense', 0)}% remaining"
+        )
+        # Surface any action the budget system explicitly disallowed.
+        disallowed = [a for a, info in viable.items() if not info.get("allowed", True)]
+        if disallowed:
+            user_lines.append(f"Budget-disallowed actions: {', '.join(disallowed)}")
     user_lines.append("\nOutput your JSON decision now.")
 
     return system, "\n".join(user_lines)

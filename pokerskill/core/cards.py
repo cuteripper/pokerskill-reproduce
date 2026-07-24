@@ -1,6 +1,12 @@
+"""Lightweight card helpers used by hand_analyzer / board_analyzer.
+
+These are kept separate from the top-level pokerskill.cards (which provides the
+7-card evaluator and Monte-Carlo equity) because the 23+ class hand classifier
+uses a different, rank/suit-oriented API.
+"""
+
 RANKS = "23456789TJQKA"
 SUITS = "cdhs"
-SUIT_NAMES = {"c": "clubs", "d": "diamonds", "h": "hearts", "s": "spades"}
 
 
 def rank_value(rank_char: str) -> int:
@@ -31,17 +37,16 @@ def card_str(card_tuple: tuple) -> str:
     return f"{card_tuple[0]}{card_tuple[1]}"
 
 
-def parse_hole_cards(hole_str: str) -> list:
-    if not hole_str:
-        return []
-    return [
-        (hole_str[0].upper(), hole_str[1].lower()),
-        (hole_str[2].upper(), hole_str[3].lower())
-    ]
+def get_all_cards(cards: list) -> list:
+    return cards
 
 
-def parse_board(board_str: str) -> list:
-    return parse_cards(board_str)
+def get_all_ranks(cards: list) -> list:
+    return [c[0] for c in cards]
+
+
+def get_all_suits(cards: list) -> list:
+    return [c[1] for c in cards]
 
 
 def is_straight(cards: list) -> bool:
@@ -74,10 +79,6 @@ def is_straight_flush(cards: list) -> bool:
     return is_straight(cards) and is_flush(cards)
 
 
-def get_all_cards(cards: list) -> list:
-    return cards
-
-
 def count_pairs(cards: list) -> tuple:
     rank_counts = {}
     for rank, _ in cards:
@@ -90,41 +91,3 @@ def count_pairs(cards: list) -> tuple:
 
 def count_unique_ranks(cards: list) -> int:
     return len(set(get_all_ranks(cards)))
-
-
-def has_three_of_a_kind(cards: list) -> bool:
-    rank_counts = {}
-    for rank, _ in cards:
-        rank_counts[rank] = rank_counts.get(rank, 0) + 1
-    return any(v >= 3 for v in rank_counts.values())
-
-
-def has_four_of_a_kind(cards: list) -> bool:
-    rank_counts = {}
-    for rank, _ in cards:
-        rank_counts[rank] = rank_counts.get(rank, 0) + 1
-    return any(v >= 4 for v in rank_counts.values())
-
-
-def has_full_house(cards: list) -> bool:
-    rank_counts = {}
-    for rank, _ in cards:
-        rank_counts[rank] = rank_counts.get(rank, 0) + 1
-    counts = sorted(rank_counts.values(), reverse=True)
-    return len(counts) >= 2 and counts[0] >= 3 and counts[1] >= 2
-
-
-def get_all_ranks(cards: list) -> list:
-    return [c[0] for c in cards]
-
-
-def get_all_suits(cards: list) -> list:
-    return [c[1] for c in cards]
-
-
-def get_unique_ranks(cards: list) -> list:
-    return sorted(set(get_all_ranks(cards)), key=lambda r: rank_value(r))
-
-
-def get_unique_suits(cards: list) -> list:
-    return sorted(set(get_all_suits(cards)))

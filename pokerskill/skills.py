@@ -8,10 +8,69 @@ P4 (Postflop)     : targeted strategy (aggression/defense budget, viable options
 P5 (River)        : bluff / bluff-catch guidelines
 """
 
-from typing import List, Tuple, Dict
+from typing import List, Tuple, Dict, Optional
 from .core.hand_analyzer import analyze_hand
 from .core.board_analyzer import analyze_board
 from .core.budget_system import calculate_budget
+
+
+# ----------------------------------------------------------------------------
+# Budget adapter: bridge the engine's Context to the legacy budget_system API.
+# ----------------------------------------------------------------------------
+def _context_to_budget_inputs(ctx, req: dict) -> tuple:
+    """Build (state, hand_analysis, board_analysis, action_line) dicts that the
+    legacy core.budget_system.calculate_budget expects, from a Context + req."""
+    hole_str = "".join(ctx.hero_hole)
+    board_str = "".join(ctx.board)
+
+    hand_analysis = analyze_hand(hole_str, board_str)
+    board_analysis = analyze_board(board_str)
+
+    # Reconstruct a 'state' dict in the legacy schema.
+    state = {
+        "street": ctx.street,
+        "legal_actions": req["legal_actions"],
+        "pot": ctx.pot,
+        "hero_stack": ctx.hero_stack,
+        "villain_stack": ctx.villain_stack,
+        "raise_min": req.get("raise_min"),
+        "raise_max": req.get("raise_max"),
+        "action_history": req.get("action_history", []),
+    }
+
+    # Reconstruct an 'action_line' dict with the fields budget_system reads.
+    raises = sum(1 for a in req.get("action_history", []) if "raise" in a)
+    calls = sum(1 for a in req.get("action_history", []) if "call" in a)
+    if raises >= 3:
+        pot_type = "3bet_pot"
+    elif raises == 2:
+        pot_type = "2bet_pot"
+    elif raises == 1 and calls >= 1:
+        pot_type = "raised_pot"
+    elif calls >= 2:
+        pot_type = "multiway_pot"
+    else:
+        pot_type = "uncalled_bet" if raises == 1 else "checked_pot"
+
+    action_line = {
+        "action_history": req.get("action_history", []),
+        "pot_type": pot_type,
+        "stack_to_pot_ratio": ctx.spr,
+        "scenario": ctx.action_line,
+        "barrel_count": raises,  # approximation: count raises as barrels
+        "raise_count": raises,
+    }
+    return state, hand_analysis, board_analysis, action_line
+
+
+def _compute_budget(ctx, req: dict) -> Optional[dict]:
+    """Compute the attack/defense budget for the current state, or None if the
+    budget system cannot be applied (e.g. preflop with no board)."""
+    try:
+        state, hand_analysis, board_analysis, action_line = _context_to_budget_inputs(ctx, req)
+        return calculate_budget(state, hand_analysis, board_analysis, action_line)
+    except Exception:
+        return None
 
 P1_SYSTEM = """You are an expert heads-up No-Limit Texas Hold'em (HUNL) player.
 The game is 200 BB effective, blinds 0.5 / 1.0 BB. You are playing one opponent.
@@ -107,7 +166,41 @@ def _detailed_hand_note(ctx) -> str:
     return ""
 
 
-def select_targeted_strategy(ctx) -> Tuple[str, List[str], str]:
+def _budget_allows(budget_info: Optional[dict], action: str) -> Tuple[bool, str]:
+    """Check whether the attack/defense budget allows an action. Returns (allowed, reason)."""
+    if budget_info is None:
+        return True, ""
+    viable = budget_info.get("viable_actions", {}).get(action)
+    if viable is None:
+        return True, ""  # action not in viable map (e.g. f/k) -> unrestricted
+    return bool(viable.get("allowed", True)), viable.get("reason", "")
+
+
+def _filter_by_budget(rec: List[str], budget_info: Optional[dict], facing: bool) -> List[str]:
+    """Drop actions the budget system disallows, but always keep a safe fallback.
+
+    - 'b' (bet/raise) needs attack budget; if disallowed it is removed.
+    - 'c' (call) needs defense budget; if disallowed it is removed (favor fold).
+    - 'f'/'k' are always allowed.
+    The function guarantees at least one safe action remains.
+    """
+    if budget_info is None:
+        return rec
+    filtered = []
+    for a in rec:
+        ok, _ = _budget_allows(budget_info, a)
+        if ok:
+            filtered.append(a)
+    if filtered:
+        return filtered
+    # Budget exhausted every recommended action: fall back to the safest free action.
+    # 'k' (check) and 'f' (fold) are never budget-restricted.
+    if facing:
+        return ["f"]
+    return ["k"]
+
+
+def select_targeted_strategy(ctx, budget_info: Optional[dict] = None) -> Tuple[str, List[str], str]:
     eq = ctx.equity
     facing = ctx.facing_bet
     tex = ctx.board_texture
@@ -162,6 +255,17 @@ def select_targeted_strategy(ctx) -> Tuple[str, List[str], str]:
             )
             rec = ["f", "k"] if facing else ["k", "f"]
             sizing = "Check-fold / fold."
+
+    # Apply attack/defense budget as a hard constraint on the recommendation.
+    rec = _filter_by_budget(rec, budget_info, facing)
+
+    # Enrich the fragment with the budget summary when available.
+    if budget_info is not None:
+        rem = budget_info.get("remaining_budget", {})
+        frag += (
+            f" [Budget: attack {rem.get('attack', 0)}%, "
+            f"defense {rem.get('defense', 0)}% remaining.]"
+        )
     return frag, rec, sizing
 
 
@@ -209,8 +313,12 @@ def river_guidance(ctx) -> Tuple[str, List[str], str]:
     return frag, rec, sizing
 
 
-def retrieve_skills(ctx, legal_actions: List[str]) -> List[Tuple[str, str]]:
-    """Return ordered (layer_label, text) fragments and populate ctx.recommended_actions."""
+def retrieve_skills(ctx, legal_actions: List[str], req: Optional[dict] = None) -> List[Tuple[str, str]]:
+    """Return ordered (layer_label, text) fragments and populate ctx.recommended_actions.
+
+    When `req` (the engine's decision_request dict) is supplied, the attack/defense
+    budget system is computed and used to constrain the P4 recommendation.
+    """
     fragments: List[Tuple[str, str]] = [("P1", P1_SYSTEM)]
 
     if ctx.street == "preflop":
@@ -224,11 +332,17 @@ def retrieve_skills(ctx, legal_actions: List[str]) -> List[Tuple[str, str]]:
         note = "Preflop open 2.2-2.5 BB; 3-bet ~3x open; defend wide vs single raises."
         ctx.recommended_actions = [a for a in rec if a in legal_actions]
         ctx.viable_note = note
+        ctx.budget_info = None
     else:
         hand_note = _hand_class_note(ctx)
         ctx.hand_class_note = hand_note
         fragments.append(("P3", build_p3_postflop(hand_note)))
-        frag_p4, rec_p4, note_p4 = select_targeted_strategy(ctx)
+
+        # Compute the attack/defense budget (requires the engine's req dict).
+        budget_info = _compute_budget(ctx, req) if req is not None else None
+        ctx.budget_info = budget_info
+
+        frag_p4, rec_p4, note_p4 = select_targeted_strategy(ctx, budget_info=budget_info)
         fragments.append(("P4", frag_p4))
         if ctx.street == "river":
             frag_p5, rec_p5, note_p5 = river_guidance(ctx)

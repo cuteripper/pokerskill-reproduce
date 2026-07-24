@@ -36,7 +36,7 @@ class RuleBasedPolicy:
         req = hand.decision_request()
         ctx = context_engine.analyze(hand, acting_seat, equity_samples=self.equity_samples,
                                      rng=self._rng)
-        skills.retrieve_skills(ctx, req["legal_actions"])
+        skills.retrieve_skills(ctx, req["legal_actions"], req=req)
         rec = ctx.recommended_actions or req["legal_actions"]
 
         facing = ctx.facing_bet
